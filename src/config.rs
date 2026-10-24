@@ -41,6 +41,8 @@ pub struct AppSettings {
     pub hotkey_modifiers: Vec<String>, // Ex: ["Control", "Win"]
     pub hotkey_key: String,            // Ex: "Space", "F8"
     pub autostart: bool,
+    #[serde(default = "default_autostart_method")]
+    pub autostart_method: String, // "LogonScript" (Ultra-rapide, sans admin), "TaskScheduler" (Admin), "RegistryRun" (Classique)
     pub stay_on_top: bool,
     pub bar_x: i32,
     pub bar_y: i32,
@@ -56,6 +58,7 @@ fn default_bar_bg() -> String { "#0f172af8".to_string() }
 fn default_bar_text() -> String { "#f8fafc".to_string() }
 fn default_dropdown_hover_color() -> String { "#2563eb".to_string() }
 fn default_dropdown_hover_style() -> String { "Highlight".to_string() }
+fn default_autostart_method() -> String { "LogonScript".to_string() }
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -74,6 +77,7 @@ impl Default for AppSettings {
             hotkey_modifiers: vec!["Control".to_string()],
             hotkey_key: "Space".to_string(),
             autostart: false,
+            autostart_method: default_autostart_method(),
             stay_on_top: false,
             bar_x: 0,
             bar_y: 0,

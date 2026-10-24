@@ -292,6 +292,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> pref_mod_win: false;
     in-out property <string> pref_hotkey_key: "Space";
     in-out property <bool> pref_autostart: false;
+    in-out property <string> pref_autostart_method: "LogonScript";
     in-out property <bool> pref_stay_on_top: true;
 
     // Callbacks Lignes
@@ -2239,8 +2240,54 @@ export component SettingsWindow inherits Window {
                         HelpTooltip {
                             open_left: true;
                             open_top: true;
-                            text: "Active le démarrage en arrière-plan à l'ouverture de votre session Windows.";
+                            text: "Active le démarrage automatique à l'ouverture de votre session Windows.";
                             example: "Coché";
+                        }
+                    }
+
+                    if root.pref_autostart : VerticalLayout {
+                        spacing: 6px;
+                        padding-left: 24px;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Text {
+                                text: "Méthode de lancement :";
+                                color: #e2e8f0;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                width: 380px;
+                                model: [
+                                    "LogonScript (Ultra-rapide avec Taskbar, SANS Admin)",
+                                    "TaskScheduler (Instantané au logon, NÉCESSITE Admin)",
+                                    "RegistryRun (Classique après le bureau, SANS Admin)"
+                                ];
+                                current-value: root.pref_autostart_method == "TaskScheduler" ? "TaskScheduler (Instantané au logon, NÉCESSITE Admin)" : (root.pref_autostart_method == "RegistryRun" ? "RegistryRun (Classique après le bureau, SANS Admin)" : "LogonScript (Ultra-rapide avec Taskbar, SANS Admin)");
+                                selected(val) => {
+                                    if (val == "TaskScheduler (Instantané au logon, NÉCESSITE Admin)") {
+                                        root.pref_autostart_method = "TaskScheduler";
+                                    } else if (val == "RegistryRun (Classique après le bureau, SANS Admin)") {
+                                        root.pref_autostart_method = "RegistryRun";
+                                    } else {
+                                        root.pref_autostart_method = "LogonScript";
+                                    }
+                                }
+                            }
+                            HelpTooltip {
+                                open_left: true;
+                                open_top: true;
+                                text: "1. LogonScript : Exécuté par userinit.exe en direct au logon (sans admin).\n2. TaskScheduler : Tâche planifiée OnLogon (nécessite admin selon Windows).\n3. RegistryRun : Clé Run HKCU standard (chargé par Explorer plus tard).";
+                                example: "LogonScript";
+                            }
+                        }
+
+                        Text {
+                            text: root.pref_autostart_method == "LogonScript" ? "⚡ Recommandé : Se lance dès l'authentification en même temps que la barre des tâches (100% sans compte admin)." : (root.pref_autostart_method == "TaskScheduler" ? "🛡️ Tâche Planifiée Windows : Priorité haute au logon (nécessite d'exécuter en tant qu'administrateur sous certaines configurations)." : "⏱️ Clé Run standard : Se lance plus tard, une fois l'Explorateur et le bureau complètement initialisés.");
+                            font-size: 11px;
+                            color: root.pref_autostart_method == "TaskScheduler" ? #f59e0b : #94a3b8;
                         }
                     }
 

@@ -7,6 +7,7 @@ pub mod win32 {
     use super::*;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::process::CommandExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Dwm::*;
@@ -1176,26 +1177,103 @@ pub mod win32 {
         }
     }
 
-    /// Basculer l'option de démarrage automatique avec Windows
-    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    /// Basculer l'option de démarrage automatique avec Windows selon la méthode choisie :
+    /// - "LogonScript" : Via HKCU\Environment UserInitMprLogonScript (ultra-rapide dès le logon, AUCUN droit admin)
+    /// - "TaskScheduler" : Via Tâche Planifiée "Au logon" (instantané au logon, nécessite élévation / Admin)
+    /// - "RegistryRun" : Via HKCU Run + délai 0 (classique, post-bureau, sans admin)
+    pub fn set_autostart(enabled: bool, method: &str) -> Result<(), String> {
+        let exe_path = match std::env::current_exe() {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(_) => return Err("Impossible de déterminer le chemin de l'exécutable".to_string()),
+        };
+
+        // 1. Toujours nettoyer les clés / tâches des autres modes pour éviter les doublons
         unsafe {
+            // Nettoyage clé Run classique
             let key_path = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
             let mut hkey: HKEY = std::ptr::null_mut();
-            let res = RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                key_path.as_ptr(),
-                0,
-                KEY_SET_VALUE | KEY_QUERY_VALUE,
-                &mut hkey,
-            );
-            if res != 0 {
-                return Err("Impossible d'ouvrir le registre Windows".to_string());
+            if RegOpenKeyExW(HKEY_CURRENT_USER, key_path.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) == 0 {
+                let app_name = to_wide_null("LanceurBar");
+                let _ = RegDeleteValueW(hkey, app_name.as_ptr());
+                RegCloseKey(hkey);
             }
 
-            let app_name = to_wide_null("LanceurBar");
-            if enabled {
-                if let Ok(exe) = std::env::current_exe() {
-                    let exe_str = format!("\"{}\"", exe.to_string_lossy());
+            // Nettoyage clé UserInitMprLogonScript
+            let env_path = to_wide_null("Environment");
+            let mut hkey_env: HKEY = std::ptr::null_mut();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, env_path.as_ptr(), 0, KEY_SET_VALUE, &mut hkey_env) == 0 {
+                let val_name = to_wide_null("UserInitMprLogonScript");
+                let _ = RegDeleteValueW(hkey_env, val_name.as_ptr());
+                RegCloseKey(hkey_env);
+            }
+        }
+
+        // Nettoyage Tâche planifiée
+        let _ = std::process::Command::new("schtasks")
+            .args(["/delete", "/tn", "LanceurBar", "/f"])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .output();
+
+        if !enabled {
+            return Ok(());
+        }
+
+        // 2. Application de la méthode choisie
+        match method {
+            "TaskScheduler" => {
+                // Création d'une tâche planifiée au déclenchement OnLogon
+                // Essai avec élévation /rl highest, et fallback standard si besoin
+                let output = std::process::Command::new("schtasks")
+                    .args([
+                        "/create",
+                        "/tn", "LanceurBar",
+                        "/tr", &format!("\"{}\"", exe_path),
+                        "/sc", "onlogon",
+                        "/rl", "highest",
+                        "/f",
+                    ])
+                    .creation_flags(0x08000000)
+                    .output();
+
+                match output {
+                    Ok(out) if out.status.success() => Ok(()),
+                    _ => {
+                        // Réessayer sans /rl highest au cas où
+                        let out_user = std::process::Command::new("schtasks")
+                            .args([
+                                "/create",
+                                "/tn", "LanceurBar",
+                                "/tr", &format!("\"{}\"", exe_path),
+                                "/sc", "onlogon",
+                                "/f",
+                            ])
+                            .creation_flags(0x08000000)
+                            .output();
+
+                        match out_user {
+                            Ok(res) if res.status.success() => Ok(()),
+                            _ => Err("Échec de création de la tâche planifiée (droits administrateur requis pour certaines stratégies de sécurité Windows)".to_string()),
+                        }
+                    }
+                }
+            }
+            "RegistryRun" => {
+                unsafe {
+                    let key_path = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+                    let mut hkey: HKEY = std::ptr::null_mut();
+                    let res = RegOpenKeyExW(
+                        HKEY_CURRENT_USER,
+                        key_path.as_ptr(),
+                        0,
+                        KEY_SET_VALUE | KEY_QUERY_VALUE,
+                        &mut hkey,
+                    );
+                    if res != 0 {
+                        return Err("Impossible d'ouvrir le registre Windows".to_string());
+                    }
+
+                    let app_name = to_wide_null("LanceurBar");
+                    let exe_str = format!("\"{}\"", exe_path);
                     let exe_wide = to_wide_null(&exe_str);
                     RegSetValueExW(
                         hkey,
@@ -1205,44 +1283,78 @@ pub mod win32 {
                         exe_wide.as_ptr() as *const u8,
                         (exe_wide.len() * 2) as u32,
                     );
-                }
+                    RegCloseKey(hkey);
 
-                // Accélération Windows Startup : désactiver le délai de démarrage artificiel (Startup Delay)
-                // de Windows Explorer (qui impose par défaut 5 à 15s d'attente aux programmes de la clé Run).
-                // Cette clé dans HKCU ne nécessite AUCUN droit administrateur.
-                let serialize_path = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize");
-                let mut hkey_serialize: HKEY = std::ptr::null_mut();
-                let mut disposition: u32 = 0;
-                let res_ser = RegCreateKeyExW(
-                    HKEY_CURRENT_USER,
-                    serialize_path.as_ptr(),
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                    KEY_SET_VALUE | KEY_QUERY_VALUE,
-                    std::ptr::null(),
-                    &mut hkey_serialize,
-                    &mut disposition,
-                );
-                if res_ser == 0 && !hkey_serialize.is_null() {
-                    let delay_name = to_wide_null("StartupDelayInMSec");
-                    let delay_val: u32 = 0;
-                    RegSetValueExW(
-                        hkey_serialize,
-                        delay_name.as_ptr(),
+                    // Optimisation délai Windows Explorer
+                    let serialize_path = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Serialize");
+                    let mut hkey_serialize: HKEY = std::ptr::null_mut();
+                    let mut disposition: u32 = 0;
+                    let res_ser = RegCreateKeyExW(
+                        HKEY_CURRENT_USER,
+                        serialize_path.as_ptr(),
                         0,
-                        REG_DWORD,
-                        &delay_val as *const u32 as *const u8,
-                        std::mem::size_of::<u32>() as u32,
+                        std::ptr::null_mut(),
+                        0,
+                        KEY_SET_VALUE | KEY_QUERY_VALUE,
+                        std::ptr::null(),
+                        &mut hkey_serialize,
+                        &mut disposition,
                     );
-                    RegCloseKey(hkey_serialize);
+                    if res_ser == 0 && !hkey_serialize.is_null() {
+                        let delay_name = to_wide_null("StartupDelayInMSec");
+                        let delay_val: u32 = 0;
+                        RegSetValueExW(
+                            hkey_serialize,
+                            delay_name.as_ptr(),
+                            0,
+                            REG_DWORD,
+                            &delay_val as *const u32 as *const u8,
+                            std::mem::size_of::<u32>() as u32,
+                        );
+                        RegCloseKey(hkey_serialize);
+                    }
                 }
-            } else {
-                RegDeleteValueW(hkey, app_name.as_ptr());
+                Ok(())
             }
+            _ => {
+                // "LogonScript" par défaut : HKCU\Environment\UserInitMprLogonScript
+                // Se lance directement par userinit.exe à l'ouverture de session en simultané de taskbar
+                // 100% SANS DROITS ADMIN
+                unsafe {
+                    let env_path = to_wide_null("Environment");
+                    let mut hkey_env: HKEY = std::ptr::null_mut();
+                    let mut disposition: u32 = 0;
+                    let res = RegCreateKeyExW(
+                        HKEY_CURRENT_USER,
+                        env_path.as_ptr(),
+                        0,
+                        std::ptr::null_mut(),
+                        0,
+                        KEY_SET_VALUE | KEY_QUERY_VALUE,
+                        std::ptr::null(),
+                        &mut hkey_env,
+                        &mut disposition,
+                    );
+                    if res != 0 || hkey_env.is_null() {
+                        return Err("Impossible d'accéder au registre utilisateur Environment".to_string());
+                    }
 
-            RegCloseKey(hkey);
-            Ok(())
+                    let val_name = to_wide_null("UserInitMprLogonScript");
+                    let exe_str = format!("\"{}\"", exe_path);
+                    let exe_wide = to_wide_null(&exe_str);
+                    // REG_SZ
+                    RegSetValueExW(
+                        hkey_env,
+                        val_name.as_ptr(),
+                        0,
+                        REG_SZ,
+                        exe_wide.as_ptr() as *const u8,
+                        (exe_wide.len() * 2) as u32,
+                    );
+                    RegCloseKey(hkey_env);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -2203,7 +2315,7 @@ pub mod win32 {
     pub fn remove_tray_icon(_hwnd: *mut std::ffi::c_void) {}
     pub fn show_tray_context_menu(_hwnd: *mut std::ffi::c_void, _is_auto: bool) {}
     pub fn boost_startup_priority() {}
-    pub fn set_autostart(_enabled: bool) -> Result<(), String> { Ok(()) }
+    pub fn set_autostart(_enabled: bool, _method: &str) -> Result<(), String> { Ok(()) }
     pub fn extract_and_cache_icon(_target: &str, _cache: &Path) -> Option<PathBuf> { None }
     pub fn to_wide_null(_s: &str) -> Vec<u16> { Vec::new() }
     pub fn find_bar_hwnd() -> *mut std::ffi::c_void { std::ptr::null_mut() }

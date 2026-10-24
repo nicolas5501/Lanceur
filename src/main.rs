@@ -641,6 +641,7 @@ fn refresh_settings_ui(settings_win: &SettingsWindow, cfg: &AppConfig, selected_
     settings_win.set_pref_mod_win(cfg.settings.hotkey_modifiers.iter().any(|m| m.eq_ignore_ascii_case("win") || m.eq_ignore_ascii_case("windows")));
     settings_win.set_pref_hotkey_key(cfg.settings.hotkey_key.clone().into());
     settings_win.set_pref_autostart(cfg.settings.autostart);
+    settings_win.set_pref_autostart_method(cfg.settings.autostart_method.clone().into());
     settings_win.set_pref_stay_on_top(cfg.settings.stay_on_top);
 }
 
@@ -1036,7 +1037,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let cfg = app_config.lock().unwrap();
         if cfg.settings.autostart {
-            let _ = win32_utils::win32::set_autostart(true);
+            let _ = win32_utils::win32::set_autostart(true, &cfg.settings.autostart_method);
         }
     }
 
@@ -1396,7 +1397,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         win32_utils::win32::IDM_AUTOSTART => {
                             let mut c = cfg_for_cmd.lock().unwrap();
                             c.settings.autostart = !c.settings.autostart;
-                            let _ = win32_utils::win32::set_autostart(c.settings.autostart);
+                            let _ = win32_utils::win32::set_autostart(c.settings.autostart, &c.settings.autostart_method);
                             win32_utils::win32::AUTOSTART_ENABLED.store(c.settings.autostart, Ordering::SeqCst);
                             save_config(&c);
                         }
@@ -3193,6 +3194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cfg.settings.hotkey_modifiers = mods;
                 cfg.settings.hotkey_key = sui.get_pref_hotkey_key().to_string();
                 cfg.settings.autostart = sui.get_pref_autostart();
+                cfg.settings.autostart_method = sui.get_pref_autostart_method().to_string();
                 cfg.settings.stay_on_top = sui.get_pref_stay_on_top();
 
                 save_config(&cfg);
@@ -3200,7 +3202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(windows)]
                 {
                     use windows_sys::Win32::Foundation::HWND;
-                    let _ = win32_utils::win32::set_autostart(cfg.settings.autostart);
+                    let _ = win32_utils::win32::set_autostart(cfg.settings.autostart, &cfg.settings.autostart_method);
                     win32_utils::win32::AUTOSTART_ENABLED.store(cfg.settings.autostart, Ordering::SeqCst);
 
                     let hwnd = win32_utils::win32::BAR_HWND.load(Ordering::SeqCst) as HWND;
